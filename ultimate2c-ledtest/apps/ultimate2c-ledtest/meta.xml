@@ -1,0 +1,6 @@
+<app version="1">
+ <name>Ultimate 2C LED Test</name>
+ <version>0.1</version>
+ <short_description>Test receiver blink timing on IOS58</short_description>
+ <long_description>Connect one controller. Use Wii Remote A and B to try two USB paths. HOME saves ledtest.log and exits.</long_description>
+</app>

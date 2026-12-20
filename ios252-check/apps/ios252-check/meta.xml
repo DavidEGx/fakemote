@@ -1,0 +1,7 @@
+<?xml version="1.0"?>
+<app version="1">
+ <name>FAKEMOTE 252 Check</name>
+ <version>1.0</version>
+ <short_description>Check installed module and Classic Controller</short_description>
+ <long_description>Original Wii. Reads slot 252 metadata. A runs the installed IOS for this session. No installation. HOME or RESET exits.</long_description>
+</app>

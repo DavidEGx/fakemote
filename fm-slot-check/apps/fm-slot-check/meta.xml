@@ -1,0 +1,1 @@
+<app version="1"><name>FAKEMOTE Slot Check</name><version>1.0</version><short_description>Identify builds in 251, 252 and 253</short_description><long_description>Reads installed title metadata only. Saves result.log on SD. HOME exits.</long_description></app>

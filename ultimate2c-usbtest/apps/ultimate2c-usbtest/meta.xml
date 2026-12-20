@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<app version="1">
+  <name>Ultimate 2C Dual Test 0.8</name>
+  <version>0.8</version>
+  <short_description>8BitDo receiver diagnostic for IOS58</short_description>
+  <long_description>Live EGC input for two 2.4 GHz receivers. Wii Remote A saves a log to SD. HOME exits. No cIOS installation.</long_description>
+</app>
