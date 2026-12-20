@@ -1,18 +1,34 @@
 # *_fakemote_*
 _A Wii cIOS module that fakes Wiimotes from the input of USB game controllers._
 
+## Experimental 8BitDo Ultimate 2C support
+
+This branch supports the **Ultimate 2C Wireless Controller for Windows PC
+and Android** with its 2.4 GHz receiver in HID mode (2dc8:301c). Tests on
+an original Wii used USB Loader GX with the game IOS explicitly set to the
+FAKEMOTE slot. Two receivers worked together in Mario Kart Wii.
+
+Follow the [build guide](docs/build.md) for the Auto Profiles variant
+(`-DULTIMATE2C_PROFILES=ON`). It adds game defaults, direct selection,
+blue disc slot feedback and optional saved preferences. In this build,
+click both sticks together and release to cycle. Hold both and tap Left
+for Sideways, Up for Classic, or Right for Nunchuk. See the
+[controls and installation notes](packaging/profiles-ab.md) before use.
+The experimental installer targets original Wii only.
+
 ## Features
 
 ### Supported USB game controllers
 | Device Name              | Vendor Name | Vendor ID | Product ID |
 |:------------------------:|:-----------:|:---------:|:----------:|
+| Ultimate 2C Wireless (2.4 GHz) | 8BitDo | 2dc8 | 301c |
 | PlayStation 3 Controller | Sony Corp.  | 054c      | 0268       |
 | DualShock 4 [CUH-ZCT1x]  | Sony Corp.  | 054c      | 05c4       |
 | DualShock 4 [CUH-ZCT2x]  | Sony Corp.  | 054c      | 09cc       |
 
 - DS3 and DS4 support includes LEDs, rumble, and the accelerometer
 - DS4's touchpad is used to emulate the Wiimote IR Camera pointer
-- Both controllers emulate a Wiimote with the Nunchuk and Classic Controller extensions connected. Press L1+L3 to switch between them
+- Both DualShock models emulate a Wiimote with the Nunchuk and Classic Controller extensions connected. Press L1+L3 to switch between them
 - Three IR pointer emulation modes: direct (touchpad, only for DS4), analog axis relative (move the pointer with the right analog) and analog axis absolute (the pointer is moved proportionally to the right analog starting from the center). Press R1+R3 to switch between them
 
 ## Installation
