@@ -61,3 +61,14 @@ dkms.conf
 
 # CMake
 !CMakeLists.txt
+
+/build-2c/
+
+# Local Wii diagnostics and private console backups
+/tmp/
+
+# Local Wii installers, diagnostics and console dumps
+/*.zip
+/*/apps/*/boot.dol
+nand.bin
+keys.bin

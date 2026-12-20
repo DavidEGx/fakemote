@@ -1,0 +1,428 @@
+diff --git a/embedded-game-controller/CMakeLists.txt b/embedded-game-controller/CMakeLists.txt
+index 12a4158..802e3df 100644
+--- a/embedded-game-controller/CMakeLists.txt
++++ b/embedded-game-controller/CMakeLists.txt
+@@ -2,6 +2,7 @@ find_package(PkgConfig)
+ pkg_check_modules(LIBUSB IMPORTED_TARGET libusb-1.0)
+ 
+ if(CMAKE_SYSTEM_NAME MATCHES "Starlet")
++    add_compile_definitions(EGC_ULTIMATE2C_HID)
+     set(PLATFORM_SOURCES
+         backends/ogc.c
+         backends/ogc_arm.c
+@@ -20,6 +21,7 @@ add_library(embedded-game-controller STATIC
+     ${PLATFORM_SOURCES}
+     egc.c
+     usb_drivers/dragonrise.c
++    usb_drivers/ultimate2c.c
+     usb_drivers/sony_ds3.c
+     usb_drivers/sony_ds4.c
+ )
+diff --git a/embedded-game-controller/backends/ogc.c b/embedded-game-controller/backends/ogc.c
+index 3e0f16b..6da1ac6 100644
+--- a/embedded-game-controller/backends/ogc.c
++++ b/embedded-game-controller/backends/ogc.c
+@@ -7,10 +7,12 @@
+ #include "platform.h"
+ #include "syscalls.h"
+ #include "usb.h"
++#include "ultimate2c.h"
+ #include "utils.h"
+ 
+ /* Maximum number of connected USB controllers. Increase this if needed. */
+-#define MAX_ACTIVE_DEVICES 2
++/* Reserve space for replacements while two removals are queued. */
++#define MAX_ACTIVE_DEVICES 4
+ 
+ /* USBv5 USB_HID IOCTL commands */
+ #define USBV5_IOCTL_GETVERSION      0
+@@ -30,7 +32,8 @@
+ 
+ /* Constants */
+ #define USB_MAX_DEVICES      32
+-#define MAX_ACTIVE_TRANSFERS 2
++/* A callback re-arms before its previous transfer is freed. */
++#define MAX_ACTIVE_TRANSFERS 6
+ 
+ /* USBv5 HID message structure */
+ struct usb_hid_v5_transfer {
+@@ -75,6 +78,7 @@ typedef struct {
+     };
+     /* Timer ID (-1 if unset), its address used as timer cookie */
+     int timer_id;
++    bool probing, removing;
+     egc_timer_cb timer_callback;
+ } ogc_device_t;
+ 
+@@ -88,6 +92,7 @@ typedef struct egc_usb_device_entry_t {
+ typedef struct {
+     u8 buffer[128] ATTRIBUTE_ALIGN(32);
+     areply reply;
++    u32 owner_id;
+     struct egc_usb_transfer_t t;
+     egc_transfer_cb callback;
+ } ogc_transfer_t;
+@@ -173,14 +178,21 @@ static inline ogc_device_t *get_free_device_slot(void)
+     return NULL;
+ }
+ 
+-static ogc_transfer_t *get_free_transfer(void)
++/* Worker callbacks and client-side init can submit concurrently. */
++static ogc_transfer_t *reserve_transfer(egc_input_device_t *device)
+ {
++    ogc_transfer_t *slot = NULL;
++    enter_critical_section();
+     for (int i = 0; i < ARRAY_SIZE(s_transfers); i++) {
+-        if (!s_transfers[i].t.device)
+-            return &s_transfers[i];
++        if (!s_transfers[i].t.device) {
++            slot = &s_transfers[i];
++            slot->t.device = device;
++            slot->owner_id = ogc_device_from_input_device(device)->usb.dev_id;
++            break;
++        }
+     }
+-
+-    return NULL;
++    leave_critical_section();
++    return slot;
+ }
+ 
+ static inline bool is_usb_device_connected(u32 dev_id)
+@@ -293,7 +305,7 @@ static const egc_usb_transfer_t *ogc_ctrl_transfer_async(egc_input_device_t *dev
+                                                          void *data, u16 length,
+                                                          egc_transfer_cb callback)
+ {
+-    ogc_transfer_t *t = get_free_transfer();
++    ogc_transfer_t *t = reserve_transfer(device);
+     if (!t)
+         return NULL;
+ 
+@@ -303,7 +315,6 @@ static const egc_usb_transfer_t *ogc_ctrl_transfer_async(egc_input_device_t *dev
+     } else if (requesttype & EGC_USB_ENDPOINT_IN) {
+         length = sizeof(t->buffer);
+     }
+-    t->t.device = device;
+     t->t.transfer_type = EGC_USB_TRANSFER_CONTROL;
+     t->t.endpoint = requesttype;
+     t->t.length = length;
+@@ -312,7 +323,7 @@ static const egc_usb_transfer_t *ogc_ctrl_transfer_async(egc_input_device_t *dev
+     int rc = usb_hid_v5_ctrl_transfer_async(t, request, value, index, queue_id);
+     if (rc < 0) {
+         t->t.device = NULL; /* Mark as unused */
+-        t = NULL;
++        return NULL;
+     }
+     return &t->t;
+ }
+@@ -321,7 +332,7 @@ static const egc_usb_transfer_t *ogc_intr_transfer_async(egc_input_device_t *dev
+                                                          void *data, u16 length,
+                                                          egc_transfer_cb callback)
+ {
+-    ogc_transfer_t *t = get_free_transfer();
++    ogc_transfer_t *t = reserve_transfer(device);
+     if (!t)
+         return NULL;
+ 
+@@ -331,7 +342,6 @@ static const egc_usb_transfer_t *ogc_intr_transfer_async(egc_input_device_t *dev
+     } else if (endpoint & EGC_USB_ENDPOINT_IN) {
+         length = sizeof(t->buffer);
+     }
+-    t->t.device = device;
+     t->t.transfer_type = EGC_USB_TRANSFER_INTERRUPT;
+     t->t.endpoint = endpoint;
+     t->t.length = length;
+@@ -390,7 +400,11 @@ static bool queue_event(egc_event_e type, ogc_device_t *device)
+ 
+ static void ogc_device_free(ogc_device_t *device)
+ {
+-    device->pub.connection = EGC_CONNECTION_DISCONNECTED;
++    if (device->timer_id >= 0) {
++        os_destroy_timer(device->timer_id);
++        device->timer_id = -1;
++        device->timer_callback = NULL;
++    }
+     /* If the desc structure was allocated by us, free it */
+     for (int i = 0; i < ARRAY_SIZE(s_device_descriptions); i++) {
+         if (device->pub.desc == &s_device_descriptions[i]) {
+@@ -398,6 +412,21 @@ static void ogc_device_free(ogc_device_t *device)
+             break;
+         }
+     }
++    device->pub.connection = EGC_CONNECTION_DISCONNECTED;
++}
++
++/* The two receiver personalities have identical device and endpoint IDs.
++ * Defer the add event until the HID report descriptor identifies gamepad 1. */
++static void receiver_descriptor(egc_usb_transfer_t *transfer)
++{
++    ogc_device_t *device = ogc_device_from_input_device(transfer->device);
++    device->probing = false;
++    if (transfer->status == EGC_USB_TRANSFER_STATUS_COMPLETED &&
++        ultimate2c_gamepad(transfer->data, transfer->length) &&
++        queue_event(EGC_EVENT_DEVICE_ADDED, device))
++        return;
++    usb_hid_v5_release(device->usb.host_fd, device->usb.dev_id);
++    ogc_device_free(device);
+ }
+ 
+ static void handle_device_change_reply(int host_fd, areply *reply)
+@@ -429,7 +458,12 @@ static void handle_device_change_reply(int host_fd, areply *reply)
+         }
+ 
+         /* Oops, it got disconnected */
+-        if (!found) {
++        if (!found && !device->removing) {
++            device->removing = true;
++            if (device->probing) {
++                ogc_device_free(device);
++                continue;
++            }
+             LOG_DEBUG("Device with VID: 0x%04" PRIx16 ", PID: 0x%04" PRIx16 ", dev_id: 0x%" PRIx32
+                       " got disconnected\n",
+                       device->usb.vid, device->usb.pid, device->usb.dev_id);
+@@ -487,9 +521,22 @@ static void handle_device_change_reply(int host_fd, areply *reply)
+         device->usb.dev_id = dev_id;
+         device->timer_id = -1;
+         device->timer_callback = NULL;
++        memset(&device->pub, 0, sizeof(device->pub));
+         device->pub.connection = EGC_CONNECTION_USB;
+-
+-        queue_event(EGC_EVENT_DEVICE_ADDED, device);
++        device->removing = false;
++        device->probing = ultimate2c_id(vid, pid);
++        if (device->probing) {
++            static u8 empty[32];
++            /* Standard GET_DESCRIPTOR(Report), interface zero, prefix only. */
++            if (ogc_ctrl_transfer_async(&device->pub, 0x81, EGC_USB_REQ_GETDESCRIPTOR,
++                                        EGC_USB_DT_REPORT << 8, 0, empty, sizeof(empty),
++                                        receiver_descriptor))
++                continue;
++        } else if (queue_event(EGC_EVENT_DEVICE_ADDED, device)) {
++            continue;
++        }
++        usb_hid_v5_release(host_fd, dev_id);
++        ogc_device_free(device);
+     }
+ 
+     ret = os_ioctl_async(host_fd, USBV5_IOCTL_ATTACHFINISH, NULL, 0, NULL, 0, queue_id,
+@@ -546,7 +593,8 @@ static int usb_hid_worker(void *arg)
+                 ogc_transfer_t *transfer = &s_transfers[i];
+                 if ((areply *)message == &transfer->reply) {
+                     ogc_device_t *device = ogc_device_from_input_device(transfer->t.device);
+-                    if (device->usb.dev_id != 0 && transfer->callback) {
++                    if (device->pub.connection == EGC_CONNECTION_USB && !device->removing &&
++                        device->usb.dev_id == transfer->owner_id && transfer->callback) {
+                         if (transfer->reply.result >= 0) {
+                             transfer->t.length = transfer->reply.result;
+                             transfer->t.status = EGC_USB_TRANSFER_STATUS_COMPLETED;
+@@ -568,7 +616,7 @@ static int usb_hid_worker(void *arg)
+                 device = &s_devices[i];
+                 if (device->pub.connection == EGC_CONNECTION_DISCONNECTED)
+                     continue;
+-                if (message == &device->timer_id) {
++                if (message == &device->timer_id && device->timer_callback && !device->removing) {
+                     bool keep = device->timer_callback(&device->pub);
+                     if (!keep) {
+                         os_destroy_timer(device->timer_id);
+@@ -642,13 +690,15 @@ static int ogc_handle_events()
+         ogc_device_t *device = &s_devices[event->device_index];
+ 
+         if (event->type == EGC_EVENT_DEVICE_ADDED) {
++            if (device->removing) continue;
+             int ret = s_event_handler(&device->pub, event->type, device->usb.vid, device->usb.pid);
+             if (ret != 0) {
+                 usb_hid_v5_release(host_fd, device->usb.dev_id);
+-                device->pub.connection = EGC_CONNECTION_DISCONNECTED;
++                ogc_device_free(device);
+             }
+         } else if (event->type == EGC_EVENT_DEVICE_REMOVED) {
+-            s_event_handler(&device->pub, event->type);
++            if (device->pub.driver && device->pub.connection == EGC_CONNECTION_USB)
++                s_event_handler(&device->pub, event->type);
+             /* Mark this device as not valid */
+             ogc_device_free(device);
+         }
+diff --git a/embedded-game-controller/driver_api.h b/embedded-game-controller/driver_api.h
+index ccd7d47..6d2200c 100644
+--- a/embedded-game-controller/driver_api.h
++++ b/embedded-game-controller/driver_api.h
+@@ -66,5 +66,6 @@ static inline s16 egc_u8_to_s16(u8 value)
+ extern const egc_device_driver_t ds3_usb_device_driver;
+ extern const egc_device_driver_t ds4_usb_device_driver;
+ extern const egc_device_driver_t dr_usb_device_driver;
++extern const egc_device_driver_t ultimate2c_usb_device_driver;
+ 
+ #endif
+diff --git a/embedded-game-controller/egc.c b/embedded-game-controller/egc.c
+index c510a32..8f9e906 100644
+--- a/embedded-game-controller/egc.c
++++ b/embedded-game-controller/egc.c
+@@ -12,6 +12,9 @@ static const egc_device_driver_t *usb_device_drivers[] = {
+     &ds3_usb_device_driver,
+     &ds4_usb_device_driver,
+     &dr_usb_device_driver,
++#ifdef EGC_ULTIMATE2C_HID
++    &ultimate2c_usb_device_driver,
++#endif
+ };
+ 
+ static egc_input_device_cb s_device_added_cb = NULL;
+@@ -20,7 +23,7 @@ static void *s_callbacks_userdata = NULL;
+ 
+ static inline const egc_device_driver_t *get_usb_device_driver_for(u16 vid, u16 pid)
+ {
+-    for (int i = 0; i < ARRAY_SIZE(usb_device_drivers); i++) {
++    for (unsigned i = 0; i < ARRAY_SIZE(usb_device_drivers); i++) {
+         if (usb_device_drivers[i]->probe(vid, pid))
+             return usb_device_drivers[i];
+     }
+diff --git a/embedded-game-controller/ultimate2c.h b/embedded-game-controller/ultimate2c.h
+new file mode 100644
+index 0000000..84cc9b1
+--- /dev/null
++++ b/embedded-game-controller/ultimate2c.h
+@@ -0,0 +1,39 @@
++#ifndef EGC_ULTIMATE2C_H
++#define EGC_ULTIMATE2C_H
++#include "egc.h"
++#include <stddef.h>
++
++static inline bool ultimate2c_id(u16 vid, u16 pid)
++{
++    return vid == 0x2dc8 && pid == 0x301c;
++}
++
++/* The unpaired receiver has the same VID/PID but a vendor usage page. */
++static inline bool ultimate2c_gamepad(const u8 *p, size_t n)
++{
++    static const u8 prefix[] = {5, 1, 9, 5, 0xa1, 1, 0x85, 1};
++    if (!p || n < sizeof(prefix)) return false;
++    for (unsigned i = 0; i < sizeof(prefix); i++)
++        if (p[i] != prefix[i]) return false;
++    return true;
++}
++
++typedef struct {
++    u16 buttons;
++    u8 hat, axis[4], triggers[2];
++} ultimate2c_report;
++
++static inline bool ultimate2c_decode(ultimate2c_report *out, const u8 *p, size_t n)
++{
++    if (!out || !p || n != 10 || p[0] != 1) return false;
++    u8 hat = p[3] & 15;
++    if (hat > 7 && hat != 15) return false;
++    *out = (ultimate2c_report){
++        .buttons = p[1] | ((p[2] & 127) << 8), .hat = hat,
++        .axis = {p[4], p[5], p[6], p[7]}, .triggers = {p[8], p[9]}
++    };
++    return true;
++}
++
++void ultimate2c_map(const ultimate2c_report *report, egc_input_state_t *state);
++#endif
+diff --git a/embedded-game-controller/usb_drivers/ultimate2c.c b/embedded-game-controller/usb_drivers/ultimate2c.c
+new file mode 100644
+index 0000000..a968a27
+--- /dev/null
++++ b/embedded-game-controller/usb_drivers/ultimate2c.c
+@@ -0,0 +1,98 @@
++#include "driver_api.h"
++#include "ultimate2c.h"
++#include "utils.h"
++
++/* In wire bit order. L4/R4 have their own bits, unlike Square and Star. */
++#define U2_BUTTONS(X) \
++    X(SOUTH) X(EAST) X(LEFT_PADDLE2) X(WEST) X(NORTH) X(RIGHT_PADDLE2) \
++    X(LEFT_SHOULDER) X(RIGHT_SHOULDER) X(LEFT_PADDLE1) X(RIGHT_PADDLE1) \
++    X(BACK) X(START) X(GUIDE) X(LEFT_STICK) X(RIGHT_STICK)
++#define ENTRY(name) EGC_GAMEPAD_BUTTON_##name,
++#define MASK(name) | BIT(EGC_GAMEPAD_BUTTON_##name)
++static const egc_gamepad_button_e buttons[] = { U2_BUTTONS(ENTRY) };
++static const egc_device_description_t description = {
++    .vendor_id = 0x2dc8, .product_id = 0x301c,
++    .available_buttons = 0 U2_BUTTONS(MASK) MASK(DPAD_UP) MASK(DPAD_DOWN)
++                           MASK(DPAD_LEFT) MASK(DPAD_RIGHT),
++    .available_axes = BIT(EGC_GAMEPAD_AXIS_LEFTX) | BIT(EGC_GAMEPAD_AXIS_LEFTY) |
++                      BIT(EGC_GAMEPAD_AXIS_RIGHTX) | BIT(EGC_GAMEPAD_AXIS_RIGHTY),
++    .type = EGC_DEVICE_TYPE_GAMEPAD,
++};
++#undef ENTRY
++#undef MASK
++#undef U2_BUTTONS
++
++static s16 axis(u8 raw, bool invert)
++{
++    /* Both captured sticks rest at 127. Keep either midpoint neutral. */
++    if (raw == 127 || raw == 128) return 0;
++    return egc_u8_to_s16(invert ? 255 - raw : raw);
++}
++
++void ultimate2c_map(const ultimate2c_report *p, egc_input_state_t *state)
++{
++    memset(state, 0, sizeof(*state));
++    u32 b = egc_device_driver_map_buttons(p->buttons, ARRAY_SIZE(buttons), buttons);
++    if (p->hat <= 1 || p->hat == 7) b |= BIT(EGC_GAMEPAD_BUTTON_DPAD_UP);
++    if (p->hat >= 1 && p->hat <= 3) b |= BIT(EGC_GAMEPAD_BUTTON_DPAD_RIGHT);
++    if (p->hat >= 3 && p->hat <= 5) b |= BIT(EGC_GAMEPAD_BUTTON_DPAD_DOWN);
++    if (p->hat >= 5 && p->hat <= 7) b |= BIT(EGC_GAMEPAD_BUTTON_DPAD_LEFT);
++    state->gamepad.buttons = b;
++    state->gamepad.axes[EGC_GAMEPAD_AXIS_LEFTX] = axis(p->axis[0], false);
++    state->gamepad.axes[EGC_GAMEPAD_AXIS_LEFTY] = axis(p->axis[1], true);
++    state->gamepad.axes[EGC_GAMEPAD_AXIS_RIGHTX] = axis(p->axis[2], false);
++    state->gamepad.axes[EGC_GAMEPAD_AXIS_RIGHTY] = axis(p->axis[3], true);
++}
++
++/* Resume can call init twice. Keep one outstanding read per receiver. */
++enum { PENDING, FAILURES };
++static int request(egc_input_device_t *device);
++
++static void received(egc_usb_transfer_t *transfer)
++{
++    egc_input_device_t *device = transfer->device;
++    ultimate2c_report report;
++    egc_input_state_t state;
++    device->private_data[PENDING] = 0;
++    if (device->connection != EGC_CONNECTION_USB || device->suspended) return;
++    if (transfer->status == EGC_USB_TRANSFER_STATUS_COMPLETED &&
++        ultimate2c_decode(&report, transfer->data, transfer->length)) {
++        ultimate2c_map(&report, &state);
++        device->private_data[FAILURES] = 0;
++    } else {
++        memset(&state, 0, sizeof(state));
++        /* Startup can return empty packets. Only count transport errors. */
++        if (transfer->status != EGC_USB_TRANSFER_STATUS_COMPLETED)
++            device->private_data[FAILURES]++;
++    }
++    egc_device_driver_report_input(device, &state);
++    if (device->private_data[FAILURES] < 4) request(device);
++}
++
++static int request(egc_input_device_t *device)
++{
++    static u8 empty[64];
++    if (device->private_data[PENDING]) return 0;
++    device->private_data[PENDING] = 1;
++    /* IOS HID routes by direction. 0x84 and max packet 64 were captured
++     * on both receivers. The asynchronous backend copies the initial buffer. */
++    if (egc_device_driver_issue_intr_transfer_async(device, 0x84, empty, sizeof(empty), received))
++        return 0;
++    device->private_data[PENDING] = 0;
++    egc_input_state_t neutral = {0};
++    egc_device_driver_report_input(device, &neutral);
++    return -1;
++}
++
++static int init(egc_input_device_t *device, u16 vid, u16 pid)
++{
++    if (!ultimate2c_id(vid, pid)) return -1;
++    device->desc = &description;
++    device->private_data[FAILURES] = 0;
++    return request(device);
++}
++
++const egc_device_driver_t ultimate2c_usb_device_driver = {
++    .probe = ultimate2c_id,
++    .init = init,
++};
