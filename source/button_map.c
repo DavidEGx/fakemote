@@ -116,27 +116,29 @@ void bm_map_ir_analog_axis(
     struct ir_dot_t dot;
 
     for (int i = 0; i < num_analog_axis; i++) {
-        if (ir_analog_axis_map[i]) {
-            s16 val = analog_axis[i];
+        unsigned axis = ir_analog_axis_map[i];
+        if (axis != BM_IR_AXIS_X && axis != BM_IR_AXIS_Y)
+            continue;
 
-            if (mode == BM_IR_EMULATION_MODE_RELATIVE_ANALOG_AXIS) {
-                state->position[ir_analog_axis_map[i] - 1] += val / 16;
-            } else if (mode == BM_IR_EMULATION_MODE_ABSOLUTE_ANALOG_AXIS) {
-                u16 center = (ir_analog_axis_map[i] == BM_IR_AXIS_X) ? IR_CENTER_X : IR_CENTER_Y;
-                state->position[ir_analog_axis_map[i] - 1] = center + val;
+        int low = axis == BM_IR_AXIS_X ? IR_DOT_CENTER_MIN_X : IR_DOT_CENTER_MIN_Y;
+        int high = axis == BM_IR_AXIS_X ? IR_DOT_CENTER_MAX_X : IR_DOT_CENTER_MAX_Y;
+        int position = state->position[axis - 1];
+        int value = analog_axis[i];
+        int magnitude = value < 0 ? -value : value;
+        /* EGC uses signed 16-bit axes. Ignore about 12.5% around neutral.
+         * Clamp before storing in u16 so crossing the low edge cannot wrap. */
+        if (mode == BM_IR_EMULATION_MODE_RELATIVE_ANALOG_AXIS) {
+            if (magnitude > 4096) {
+                int speed = 1 + ((magnitude - 4097) >> 12);
+                position += value < 0 ? -speed : speed;
             }
+        } else if (mode == BM_IR_EMULATION_MODE_ABSOLUTE_ANALOG_AXIS) {
+            position = (low + high) / 2;
+            if (magnitude > 4096)
+                position = low + (((value + 32768) * (high - low) + 32768) >> 16);
         }
+        state->position[axis - 1] = position < low ? low : position > high ? high : position;
     }
-
-    if (state->position[BM_IR_AXIS_X - 1] < IR_DOT_CENTER_MIN_X)
-        state->position[BM_IR_AXIS_X - 1] = IR_DOT_CENTER_MIN_X;
-    else if (state->position[BM_IR_AXIS_X - 1] > IR_DOT_CENTER_MAX_X)
-        state->position[BM_IR_AXIS_X - 1] = IR_DOT_CENTER_MAX_X;
-
-    if (state->position[BM_IR_AXIS_Y - 1] < IR_DOT_CENTER_MIN_Y)
-        state->position[BM_IR_AXIS_Y - 1] = IR_DOT_CENTER_MIN_Y;
-    else if (state->position[BM_IR_AXIS_Y - 1] > IR_DOT_CENTER_MAX_Y)
-        state->position[BM_IR_AXIS_Y - 1] = IR_DOT_CENTER_MAX_Y;
 
     dot.x = state->position[BM_IR_AXIS_X - 1];
     dot.y = IR_DOT_CENTER_MIN_Y + (IR_DOT_CENTER_MAX_Y - state->position[BM_IR_AXIS_Y - 1]);

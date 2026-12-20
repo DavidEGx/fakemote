@@ -347,6 +347,8 @@ void fake_wiimote_report_input(fake_wiimote_t *wiimote, u16 buttons)
 
 void fake_wiimote_report_accelerometer(fake_wiimote_t *wiimote, u16 acc_x, u16 acc_y, u16 acc_z)
 {
+    if (wiimote->acc_x != acc_x || wiimote->acc_y != acc_y || wiimote->acc_z != acc_z)
+        wiimote->input_dirty = true;
     wiimote->acc_x = acc_x & 0x3FF;
     wiimote->acc_y = acc_y & 0x3FF;
     wiimote->acc_z = acc_z & 0x3FF;
@@ -356,6 +358,14 @@ void fake_wiimote_report_ir_dots(fake_wiimote_t *wiimote,
                                  struct ir_dot_t ir_dots[static IR_MAX_DOTS])
 {
     u8 *ir_data = wiimote->ir_regs.camera_data;
+
+    /* In non-continuous reporting mode a stick-only pointer move must
+     * trigger a report even when no extension buttons or axes changed. */
+    if (input_report_ir_size(wiimote->reporting_mode) &&
+        memcmp(wiimote->ir_dots, ir_dots, sizeof(wiimote->ir_dots))) {
+        memcpy(wiimote->ir_dots, ir_dots, sizeof(wiimote->ir_dots));
+        wiimote->input_dirty = true;
+    }
 
     switch (wiimote->ir_regs.mode) {
     case IR_MODE_BASIC:

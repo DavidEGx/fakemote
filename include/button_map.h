@@ -142,7 +142,7 @@ static inline void bm_ir_emulation_state_reset(struct bm_ir_emulation_state_t *s
 static inline void bm_ir_dots_set_out_of_screen(struct ir_dot_t ir_dots[static IR_MAX_DOTS])
 {
     for (int i = 0; i < IR_MAX_DOTS; i++)
-        ir_dots[i].y = 1023;
+        ir_dots[i] = (struct ir_dot_t){1023, 1023};
 }
 
 #endif
