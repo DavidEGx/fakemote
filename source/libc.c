@@ -39,6 +39,19 @@ int memcmp(const void *s1, const void *s2, size_t n)
     return 0;
 }
 
+/** Compare at most n bytes, stopping at the first mismatch or string terminator. */
+int strncmp(const char *s1, const char *s2, size_t n)
+{
+    for (size_t i = 0; i < n; i++) {
+        unsigned char a = s1[i];
+        unsigned char b = s2[i];
+        if (a != b || !a)
+            return a - b;
+    }
+
+    return 0;
+}
+
 size_t strlen(const char *str)
 {
     const char *s = str;

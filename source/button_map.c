@@ -1,6 +1,5 @@
 #include "button_map.h"
-#include "egc.h"
-#include "internals.h"
+#include "embedded-game-controller/egc.h"
 
 static bool s_sensor_bar_position_top = false;
 

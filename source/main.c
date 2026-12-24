@@ -6,7 +6,7 @@
 
 #include "button_map.h"
 #include "conf.h"
-#include "egc.h"
+#include "embedded-game-controller/egc.h"
 #include "fake_wiimote_mgr.h"
 #include "globals.h"
 #include "hci.h"

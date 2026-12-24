@@ -1,4 +1,4 @@
-cmake_minimum_required(VERSION 3.13)
+cmake_minimum_required(VERSION 3.18)
 
 find_program(STRIPIOS stripios REQUIRED)
 
@@ -82,4 +82,11 @@ add_custom_command(
     COMMAND ${STRIPIOS} ${CMAKE_PROJECT_NAME}.elf ${CMAKE_BINARY_DIR}/FAKEMOTE.app
 )
 
+set(WITH_BLUETOOTH OFF)
 add_subdirectory(embedded-game-controller)
+
+# Keep the USB drivers within the 36 KiB IOS code region. Applying -Os
+# globally caused a black screen when launching Mario Kart Wii on IOS 251.
+set(EGC_SOURCE_DIR ${CMAKE_CURRENT_SOURCE_DIR}/embedded-game-controller/embedded-game-controller)
+set_property(SOURCE ${EGC_SOURCE_DIR}/hid_drivers/nintendo_switch.c
+    DIRECTORY ${EGC_SOURCE_DIR} APPEND PROPERTY COMPILE_OPTIONS -Os)

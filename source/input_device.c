@@ -1,6 +1,6 @@
 #include "input_device.h"
 #include "button_map.h"
-#include "egc.h"
+#include "embedded-game-controller/egc.h"
 #include "fake_wiimote.h"
 #include "types.h"
 #include "utils.h"
@@ -207,29 +207,37 @@ int input_device_set_leds(input_device_t *input_device, int leds)
     return egc_input_device_set_leds(input_device->device, leds);
 }
 
+/** Drive both EGC motors from the Wii Remote's single rumble bit. */
 int input_device_set_rumble(input_device_t *input_device, bool rumble_on)
 {
-    return egc_input_device_set_rumble(input_device->device,
-                                       rumble_on ? EGC_RUMBLE_MAX : EGC_RUMBLE_OFF);
+    u16 intensity = rumble_on ? UINT16_MAX : 0;
+    return egc_input_device_set_rumble(input_device->device, intensity, intensity);
 }
 
+/**
+ * Map the current EGC state to a Wii Remote report.
+ * Return false when an extension change must be reported before the next input.
+ */
 bool input_device_report_input(input_device_t *input_device)
 {
-    const egc_input_state_t *input = &input_device->device->state;
+    egc_input_device_t *device = input_device->device;
+    u32 buttons;
+    s16 *axes;
+    egc_input_device_read_data(device, EGC_READ_BUTTONS | EGC_READ_AXES, &buttons, &axes);
     fake_wiimote_t *wiimote = input_device->assigned_wiimote;
     u16 wiimote_buttons = 0;
     union wiimote_extension_data_t extension_data;
     struct ir_dot_t ir_dots[IR_MAX_DOTS];
     enum bm_ir_emulation_mode_e ir_emu_mode;
 
-    if (bm_check_switch_mapping(input->gamepad.buttons, &input_device->switch_mapping,
+    if (bm_check_switch_mapping(buttons, &input_device->switch_mapping,
                                 input_device->switch_mapping_combo)) {
         input_device->extension = input_device->extension == WIIMOTE_EXT_NUNCHUK
                                       ? WIIMOTE_EXT_CLASSIC
                                       : WIIMOTE_EXT_NUNCHUK;
         fake_wiimote_set_extension(wiimote, input_device->extension);
         return false;
-    } else if (bm_check_switch_mapping(input->gamepad.buttons, &input_device->switch_ir_emu_mode,
+    } else if (bm_check_switch_mapping(buttons, &input_device->switch_ir_emu_mode,
                                        input_device->switch_ir_emu_mode_combo)) {
         input_device->ir_emu_mode_idx =
             (input_device->ir_emu_mode_idx + 1) % ARRAY_SIZE(ir_emu_modes);
@@ -243,14 +251,13 @@ bool input_device_report_input(input_device_t *input_device)
     }
 
     if (input_device->extension == WIIMOTE_EXT_NUNCHUK) {
-        bm_map_wiimote(EGC_GAMEPAD_BUTTON_COUNT, input->gamepad.buttons,
+        bm_map_wiimote(EGC_GAMEPAD_BUTTON_COUNT, buttons,
                        input_mappings.wiimote_button_map, &wiimote_buttons);
     }
 
-    if (input_device->device->desc->num_accelerometers > 0) {
-        fake_wiimote_report_accelerometer(wiimote, input->gamepad.accelerometer[0].x,
-                                          input->gamepad.accelerometer[0].y,
-                                          input->gamepad.accelerometer[0].z);
+    if (device->desc->num_accelerometers > 0) {
+        const egc_accelerometer_t *accel = egc_input_device_read_accelerometer(device, 0);
+        fake_wiimote_report_accelerometer(wiimote, accel->x, accel->y, accel->z);
     }
 
     ir_emu_mode = ir_emu_modes[input_device->ir_emu_mode_idx];
@@ -258,11 +265,11 @@ bool input_device_report_input(input_device_t *input_device)
         bm_ir_dots_set_out_of_screen(ir_dots);
     } else {
         if (ir_emu_mode == BM_IR_EMULATION_MODE_DIRECT) {
-            bm_map_ir_direct(input->gamepad.touch_points[0].x, input->gamepad.touch_points[0].y,
-                             ir_dots);
+            egc_point_t point = egc_input_device_read_touch_point(device, 0);
+            bm_map_ir_direct(point.x, point.y, ir_dots);
         } else {
             bm_map_ir_analog_axis(ir_emu_mode, &input_device->ir_emu_state, EGC_GAMEPAD_AXIS_COUNT,
-                                  input->gamepad.axes, ir_analog_axis_map, ir_dots);
+                                  axes, ir_analog_axis_map, ir_dots);
         }
     }
 
@@ -271,14 +278,14 @@ bool input_device_report_input(input_device_t *input_device)
     if (input_device->extension == WIIMOTE_EXT_NONE) {
         fake_wiimote_report_input(wiimote, wiimote_buttons);
     } else if (input_device->extension == WIIMOTE_EXT_NUNCHUK) {
-        bm_map_nunchuk(EGC_GAMEPAD_BUTTON_COUNT, input->gamepad.buttons, EGC_GAMEPAD_AXIS_COUNT,
-                       input->gamepad.axes, 0, 0, 0, input_mappings.nunchuk_button_map,
+        bm_map_nunchuk(EGC_GAMEPAD_BUTTON_COUNT, buttons, EGC_GAMEPAD_AXIS_COUNT,
+                       axes, 0, 0, 0, input_mappings.nunchuk_button_map,
                        input_mappings.nunchuk_analog_axis_map, &extension_data.nunchuk);
         fake_wiimote_report_input_ext(wiimote, wiimote_buttons, &extension_data,
                                       sizeof(extension_data.nunchuk));
     } else if (input_device->extension == WIIMOTE_EXT_CLASSIC) {
-        bm_map_classic(EGC_GAMEPAD_BUTTON_COUNT, input->gamepad.buttons, EGC_GAMEPAD_AXIS_COUNT,
-                       input->gamepad.axes, input_mappings.classic_button_map,
+        bm_map_classic(EGC_GAMEPAD_BUTTON_COUNT, buttons, EGC_GAMEPAD_AXIS_COUNT,
+                       axes, input_mappings.classic_button_map,
                        input_mappings.classic_analog_axis_map, &extension_data.classic);
         fake_wiimote_report_input_ext(wiimote, wiimote_buttons, &extension_data,
                                       sizeof(extension_data.classic));
